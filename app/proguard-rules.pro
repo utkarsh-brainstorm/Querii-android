@@ -1,0 +1,7 @@
+-keep class io.requery.android.database.** { *; }
+-dontwarn io.requery.android.database.**
+-keep class jxl.** { *; }
+-dontwarn jxl.**
+-dontwarn org.jsoup.**
+-keep class com.utkarsh.querii.model.** { *; }
+-keepclassmembers class com.utkarsh.querii.model.** { *; }
