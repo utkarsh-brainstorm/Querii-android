@@ -10,6 +10,7 @@ import com.utkarsh.querii.model.AiAgentStep
 import com.utkarsh.querii.model.AiChatMessage
 import com.utkarsh.querii.model.AiSettings
 import com.utkarsh.querii.model.PdfExportConfig
+import com.utkarsh.querii.model.QueryExecutionResult
 import com.utkarsh.querii.model.TableSchema
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,7 +34,8 @@ class AiAgentEngine(
         val model: String,
         val provider: String,
         val fallbackOccurred: Boolean,
-        val fallbackNote: String
+        val fallbackNote: String,
+        val lastDbResult: QueryExecutionResult? = null
     )
 
     private class HttpException(val code: Int, val body: String) : Exception("HTTP $code: ${body.take(240)}")
@@ -43,7 +45,8 @@ class AiAgentEngine(
         messages: List<AiChatMessage>,
         systemPrompt: String,
         enableAgent: Boolean = true,
-        onStepLive: (AiAgentStep) -> Unit = {}
+        onStepLive: (AiAgentStep) -> Unit = {},
+        onDbResultLive: (QueryExecutionResult) -> Unit = {}
     ): AgentResponse = withContext(Dispatchers.IO) {
         val candidateList = buildList {
             val active = aiSettings.provider.lowercase(Locale.ROOT)
@@ -113,6 +116,7 @@ When finished, output your final answer directly following the standard 2-part f
             val currentMessages = messages.map { it.role to it.content }.toMutableList()
             val overallReasoning = StringBuilder()
             var lastReply = ""
+            var lastDbResult: QueryExecutionResult? = null
 
             try {
                 for (stepIdx in 0 until maxIterations) {
@@ -157,7 +161,10 @@ When finished, output your final answer directly following the standard 2-part f
                             )
                         )
 
-                        val obsResult = executeReadonlyOrDbTool(toolAct, toolArgs)
+                        val obsResult = executeReadonlyOrDbTool(toolAct, toolArgs) { dbRes ->
+                            lastDbResult = dbRes
+                            onDbResultLive(dbRes)
+                        }
                         val isErr = obsResult.contains("\"error\"", ignoreCase = true) ||
                             obsResult.startsWith("Error", ignoreCase = true) ||
                             obsResult.startsWith("Forbidden", ignoreCase = true) ||
@@ -202,7 +209,8 @@ When finished, output your final answer directly following the standard 2-part f
                             model = model,
                             provider = candidateP,
                             fallbackOccurred = fallbackOccurred,
-                            fallbackNote = fallbackNote
+                            fallbackNote = fallbackNote,
+                            lastDbResult = lastDbResult
                         )
                     }
                 }
@@ -219,7 +227,8 @@ When finished, output your final answer directly following the standard 2-part f
                     model = model,
                     provider = candidateP,
                     fallbackOccurred = fallbackOccurred,
-                    fallbackNote = if (fallbackOccurred) "Served by ${candidateP.uppercase()} ($model)" else ""
+                    fallbackNote = if (fallbackOccurred) "Served by ${candidateP.uppercase()} ($model)" else "",
+                    lastDbResult = lastDbResult
                 )
             } catch (he: HttpException) {
                 val msg = runCatching {
@@ -423,7 +432,11 @@ When finished, output your final answer directly following the standard 2-part f
 
     // ── Sandboxed ReAct DB & Dev-File Tools ───────────────────────────────────
 
-    private fun executeReadonlyOrDbTool(toolName: String, args: JsonObject): String {
+    private fun executeReadonlyOrDbTool(
+        toolName: String,
+        args: JsonObject,
+        onDbResult: (QueryExecutionResult) -> Unit = {}
+    ): String {
         return try {
             when (toolName) {
                 "db_list_tables" -> {
@@ -454,6 +467,7 @@ When finished, output your final answer directly following the standard 2-part f
                     if (tbl.isEmpty()) return "Error: 'table' parameter required."
                     val limit = (args.get("limit")?.asInt ?: 5).coerceIn(1, 20)
                     val res = db.executeQueryFull("SELECT * FROM ${SchemaUtils.quoteId(tbl)} LIMIT $limit")
+                    onDbResult(res)
                     gson.toJson(res.rows)
                 }
 
@@ -560,6 +574,7 @@ When finished, output your final answer directly following the standard 2-part f
                     if (hit != null) return "Forbidden: Mutating keyword '$hit' is not allowed in dynamic inspection."
 
                     val res = db.executeQueryFull(sql)
+                    onDbResult(res)
                     gson.toJson(mapOf("columns" to res.columns, "rows" to res.rows.take(50), "total_returned" to res.rows.size))
                 }
 
@@ -575,6 +590,7 @@ When finished, output your final answer directly following the standard 2-part f
                     }
                     try {
                         val res = db.executeQueryFull(sql)
+                        onDbResult(res)
                         gson.toJson(
                             mapOf(
                                 "status" to "success",

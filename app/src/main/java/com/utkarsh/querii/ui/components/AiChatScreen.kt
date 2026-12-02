@@ -7,13 +7,18 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,22 +30,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,8 +68,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +79,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,9 +107,27 @@ fun AiChatScreen(
     modifier: Modifier = Modifier
 ) {
     val c = LocalQueriiColors.current
-    var inputPrompt by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
+
+    var inputPrompt by rememberSaveable(tab.id) { mutableStateOf("") }
     var showContextPicker by remember { mutableStateOf(false) }
+    var resultsExpanded by rememberSaveable { mutableStateOf(false) }
+    var resultsFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
     val listState = rememberLazyListState()
+
+    val tabResult = state.tabResults[tab.id]
+    val hasResultsData = tabResult != null && (tabResult.columns.isNotEmpty() || tabResult.message.isNotBlank())
+
+    // Auto-open bottom results table whenever agent or inline Run produces a new query result on this tab
+    var baselineHandled by remember(tab.id) { mutableStateOf(false) }
+    LaunchedEffect(tabResult) {
+        if (!baselineHandled) {
+            baselineHandled = true
+        } else if (tabResult != null && (tabResult.columns.isNotEmpty() || tabResult.isMutation)) {
+            resultsExpanded = true
+        }
+    }
 
     LaunchedEffect(tab.aiChatHistory.size, state.aiLiveSteps.size) {
         val total = tab.aiChatHistory.size + (if (state.aiIsSending) 1 else 0)
@@ -111,16 +144,16 @@ fun AiChatScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(c.bgMuted)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text("Context:", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.textDim)
+            Text("Ctx:", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.textDim)
             val ctxLabel = when (tab.aiContextMode) {
-                "__ACTIVE__" -> "Active (${tab.activeTable.ifBlank { "none" }})"
-                "__ALL__" -> "All Tables (${state.schema.size})"
+                "__ACTIVE__" -> tab.activeTable.ifBlank { "Active (none)" }
+                "__ALL__" -> "All (${state.schema.size})"
                 "__NONE__" -> "No Tables"
-                else -> "${tab.aiContextSelection.size} selected"
+                else -> "${tab.aiContextSelection.size} tbls"
             }
             Row(
                 modifier = Modifier
@@ -129,7 +162,7 @@ fun AiChatScreen(
                     .background(c.bgSurface)
                     .border(1.dp, c.border, RoundedCornerShape(6.dp))
                     .clickable { showContextPicker = true }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -137,64 +170,195 @@ fun AiChatScreen(
                 Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, tint = c.textDim, modifier = Modifier.size(16.dp))
             }
 
-            IconButton(onClick = { vm.openAiHistoryModal(true) }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.History, contentDescription = "AI Sessions History", tint = c.textBody, modifier = Modifier.size(18.dp))
+            // Toggle Bottom Output Table Pill
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (resultsExpanded) c.accentBg else c.bgSurface)
+                    .border(1.dp, if (resultsExpanded || hasResultsData) c.accent else c.border, RoundedCornerShape(6.dp))
+                    .clickable { resultsExpanded = !resultsExpanded }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.TableChart,
+                    contentDescription = "Toggle Output Table",
+                    tint = if (resultsExpanded || hasResultsData) c.accent else c.textMid,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (tabResult != null && tabResult.columns.isNotEmpty()) "${tabResult.totalCount}" else "Table",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (resultsExpanded || hasResultsData) c.accent else c.textMid
+                )
             }
-            IconButton(onClick = { vm.clearActiveTabAiChat() }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = c.danger, modifier = Modifier.size(18.dp))
+
+            IconButton(onClick = { vm.openAiHistoryModal(true) }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.History, contentDescription = "AI Sessions History", tint = c.textBody, modifier = Modifier.size(17.dp))
             }
-            IconButton(onClick = { vm.openAiSettingsModal(true) }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.Settings, contentDescription = "AI Settings", tint = c.accent, modifier = Modifier.size(18.dp))
+            IconButton(onClick = { vm.clearActiveTabAiChat() }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = c.danger, modifier = Modifier.size(17.dp))
+            }
+            IconButton(onClick = { vm.openAiSettingsModal(true) }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Settings, contentDescription = "AI Settings", tint = c.accent, modifier = Modifier.size(17.dp))
             }
         }
         HorizontalDivider(color = c.border)
 
-        // Messages Stream
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (tab.aiChatHistory.isEmpty() && !state.aiIsSending) {
-                item {
-                    AiWelcomeCard(onSuggestionClick = { suggestion ->
-                        inputPrompt = suggestion
-                    })
-                }
-            }
+        // Split Body: Chat Stream (top) + Draggable/Collapsible Interactive Output Table (bottom)
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val totalHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(320f) }
+            // Keep input + latest response comfortable while soft keyboard is open on small screens
+            val showGridBody = resultsExpanded && maxHeight >= 310.dp
 
-            items(tab.aiChatHistory, key = { it.id }) { msg ->
-                if (msg.role == "user") {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.84f)
-                                .clip(RoundedCornerShape(14.dp, 14.dp, 2.dp, 14.dp))
-                                .background(c.accent)
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                        ) {
-                            Text(msg.content, color = c.textInv, fontSize = 12.5.sp, lineHeight = 18.sp)
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Messages Stream
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(if (showGridBody) (1f - resultsFraction) else 1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (tab.aiChatHistory.isEmpty() && !state.aiIsSending) {
+                        item {
+                            AiWelcomeCard(onSuggestionClick = { suggestion ->
+                                inputPrompt = suggestion
+                            })
                         }
                     }
-                } else {
-                    AiAssistantBubble(msg = msg, vm = vm)
-                }
-            }
 
-            if (state.aiIsSending) {
-                item {
-                    AiLiveStepperCard(steps = state.aiLiveSteps)
+                    items(tab.aiChatHistory, key = { it.id }) { msg ->
+                        if (msg.role == "user") {
+                            AiUserBubble(
+                                text = msg.content,
+                                onCopy = { vm.copyTextToClipboard(msg.content, "Prompt copied!") }
+                            )
+                        } else {
+                            AiAssistantBubble(
+                                msg = msg,
+                                vm = vm,
+                                onSqlExecutedInline = { resultsExpanded = true }
+                            )
+                        }
+                    }
+
+                    if (state.aiIsSending) {
+                        item {
+                            AiLiveStepperCard(steps = state.aiLiveSteps)
+                        }
+                    }
+                }
+
+                // Bottom Embedded Output Table Drawer
+                Column(
+                    modifier = Modifier
+                        .then(
+                            if (showGridBody) Modifier.weight(resultsFraction).fillMaxWidth()
+                            else Modifier.fillMaxWidth()
+                        )
+                        .background(c.bgMuted)
+                ) {
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+
+                    // Draggable Grip + Collapse/Expand Status Strip
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.bgBase)
+                            .pointerInput(totalHeightPx) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val delta = dragAmount / totalHeightPx
+                                    if (!resultsExpanded && dragAmount < -10f) {
+                                        resultsExpanded = true
+                                    } else if (resultsExpanded) {
+                                        resultsFraction = (resultsFraction - delta).coerceIn(0.24f, 0.72f)
+                                    }
+                                }
+                            }
+                            .clickable { resultsExpanded = !resultsExpanded }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 3.dp)
+                                .width(38.dp)
+                                .height(3.5.dp)
+                                .clip(CircleShape)
+                                .background(c.border)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.TableChart, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                Text("Output Table", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.textHead)
+                                if (tabResult != null && tabResult.columns.isNotEmpty()) {
+                                    Text(
+                                        "${tabResult.totalCount} rows · ${tabResult.columns.size} cols",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = c.accent
+                                    )
+                                } else {
+                                    Text(
+                                        "Live query results",
+                                        fontSize = 10.sp,
+                                        color = c.textDim
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (resultsExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                                contentDescription = if (resultsExpanded) "Collapse table" else "Expand table",
+                                tint = c.textMid,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showGridBody,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            ResultsGridPanel(
+                                tab = tab,
+                                state = state,
+                                vm = vm,
+                                pane = "primary",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Input Footer
+        // Input Footer (with native selection + quick Paste/Copy/Clear actions)
         HorizontalDivider(color = c.border)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(c.bgSurface)
-                .padding(10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             val activeModel = when (state.aiSettings.provider) {
@@ -202,14 +366,46 @@ fun AiChatScreen(
                 "nvidia" -> state.aiSettings.nvidiaModel
                 else -> state.aiSettings.geminiModel
             }
-            Text(
-                "${state.aiSettings.provider.replaceFirstChar { it.uppercase() }} · $activeModel",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                color = c.textDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "${state.aiSettings.provider.replaceFirstChar { it.uppercase() }} · $activeModel",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = c.textDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    InputToolMiniChip(
+                        icon = Icons.Rounded.ContentPaste,
+                        label = "Paste"
+                    ) {
+                        val clip = clipboard.getText()?.text
+                        if (!clip.isNullOrEmpty()) {
+                            inputPrompt = if (inputPrompt.isEmpty()) clip else "$inputPrompt $clip"
+                        }
+                    }
+                    if (inputPrompt.isNotEmpty()) {
+                        InputToolMiniChip(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy"
+                        ) {
+                            vm.copyTextToClipboard(inputPrompt, "Input copied!")
+                        }
+                        InputToolMiniChip(
+                            icon = Icons.Rounded.Close,
+                            label = "Clear"
+                        ) {
+                            inputPrompt = ""
+                        }
+                    }
+                }
+            }
             Row(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -232,7 +428,7 @@ fun AiChatScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Send, contentDescription = "Send", modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -266,6 +462,64 @@ fun AiChatScreen(
             onRestore = { vm.restoreAiSession(it) },
             onDelete = { vm.deleteAiSession(it.id) }
         )
+    }
+}
+
+@Composable
+private fun InputToolMiniChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val c = LocalQueriiColors.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(c.bgMuted)
+            .border(1.dp, c.borderLight, RoundedCornerShape(5.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = c.textMid, modifier = Modifier.size(11.dp))
+        Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = c.textMid)
+    }
+}
+
+@Composable
+private fun AiUserBubble(
+    text: String,
+    onCopy: () -> Unit
+) {
+    val c = LocalQueriiColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .clip(RoundedCornerShape(14.dp, 14.dp, 2.dp, 14.dp))
+                .background(c.accent)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+            SelectionContainer {
+                Text(text, color = c.textInv, fontSize = 12.5.sp, lineHeight = 18.sp)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .clickable { onCopy() }
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy prompt", tint = c.textDim, modifier = Modifier.size(11.dp))
+            Text("Copy", fontSize = 9.5.sp, color = c.textDim)
+        }
     }
 }
 
@@ -412,41 +666,48 @@ private fun AiLiveStepperCard(steps: List<AiAgentStep>) {
 }
 
 @Composable
-private fun AiAssistantBubble(msg: AiChatMessage, vm: QueriiViewModel) {
+private fun AiAssistantBubble(
+    msg: AiChatMessage,
+    vm: QueriiViewModel,
+    onSqlExecutedInline: () -> Unit = {}
+) {
     val c = LocalQueriiColors.current
     var showReasoning by remember { mutableStateOf(false) }
     var showSteps by remember { mutableStateOf(false) }
 
-    val extractedQueries = remember(msg.content) {
-        val list = mutableListOf<String>()
-        val rx = Regex("```(?:sql|sqlite)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-        for (m in rx.findAll(msg.content)) {
-            val raw = m.groupValues[1].trim()
-            if (raw.isNotEmpty() && !Regex("^(json|html|css|python|bash)\\b", RegexOption.IGNORE_CASE).containsMatchIn(raw)) {
-                list.add(raw)
-            }
-        }
-        list
-    }
-
-    val cleanProse = remember(msg.content) {
-        msg.content
-            .replace(Regex("```(?:sql|sqlite)?\\s*[\\s\\S]*?```", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("Thought:\\s*[\\s\\S]*?(?=\\nAction:|\\n\\n|$)", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("Action:\\s*[a-zA-Z0-9_]+", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("Action Input:\\s*\\{[\\s\\S]*?\\}", RegexOption.IGNORE_CASE), "")
-            .trim()
-    }
-
     Column(
         modifier = Modifier
-            .fillMaxWidth(0.95f)
+            .fillMaxWidth(0.96f)
             .clip(RoundedCornerShape(14.dp, 14.dp, 14.dp, 2.dp))
             .background(c.bgMuted)
             .border(1.dp, c.border, RoundedCornerShape(14.dp, 14.dp, 14.dp, 2.dp))
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Assistant Header with 1-tap Full Copy button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("✨ Querii AI", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = c.accent)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.bgSurface)
+                    .border(1.dp, c.borderLight, RoundedCornerShape(6.dp))
+                    .clickable {
+                        vm.copyTextToClipboard(msg.content.trim(), "Response copied!")
+                    }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy response", tint = c.textBody, modifier = Modifier.size(12.dp))
+                Text("Copy", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = c.textBody)
+            }
+        }
+
         if (msg.reasoning.isNotBlank()) {
             Column(
                 modifier = Modifier
@@ -457,14 +718,32 @@ private fun AiAssistantBubble(msg: AiChatMessage, vm: QueriiViewModel) {
                     .clickable { showReasoning = !showReasoning }
                     .padding(8.dp)
             ) {
-                Text(
-                    if (showReasoning) "🧠 Hide Reasoning Process" else "🧠 Show Reasoning Process",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = c.textMid
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (showReasoning) "🧠 Hide Reasoning Process" else "🧠 Show Reasoning Process",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textMid
+                    )
+                    if (showReasoning) {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy reasoning",
+                            tint = c.textDim,
+                            modifier = Modifier.size(13.dp).clickable {
+                                vm.copyTextToClipboard(msg.reasoning, "Reasoning copied!")
+                            }
+                        )
+                    }
+                }
                 AnimatedVisibility(visible = showReasoning) {
-                    Text(msg.reasoning, fontSize = 10.5.sp, color = c.textDim, modifier = Modifier.padding(top = 6.dp))
+                    SelectionContainer {
+                        Text(msg.reasoning, fontSize = 10.5.sp, color = c.textDim, modifier = Modifier.padding(top = 6.dp))
+                    }
                 }
             }
         }
@@ -486,18 +765,20 @@ private fun AiAssistantBubble(msg: AiChatMessage, vm: QueriiViewModel) {
                     color = c.accent
                 )
                 AnimatedVisibility(visible = showSteps) {
-                    Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        msg.agentSteps.forEach { step ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(c.bgMuted)
-                                    .padding(6.dp)
-                            ) {
-                                Text("🔍 ${step.action} ${step.inputJson}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.accent)
-                                if (step.observation.isNotBlank()) {
-                                    Text(step.observation.take(260), fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, color = c.textDim)
+                    SelectionContainer {
+                        Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            msg.agentSteps.forEach { step ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(c.bgMuted)
+                                        .padding(6.dp)
+                                ) {
+                                    Text("🔍 ${step.action} ${step.inputJson}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                                    if (step.observation.isNotBlank()) {
+                                        Text(step.observation.take(260), fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, color = c.textDim)
+                                    }
                                 }
                             }
                         }
@@ -506,72 +787,18 @@ private fun AiAssistantBubble(msg: AiChatMessage, vm: QueriiViewModel) {
             }
         }
 
-        if (cleanProse.isNotBlank()) {
-            Text(
-                text = cleanProse.replace("**", ""),
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-                color = c.textHead
+        if (msg.content.isNotBlank()) {
+            MarkdownMessageContent(
+                markdown = msg.content,
+                textColor = c.textHead,
+                onCopyText = { text, toastMsg -> vm.copyTextToClipboard(text, toastMsg) },
+                onRunSqlInline = { sql ->
+                    vm.runAiSqlInline(sql)
+                    onSqlExecutedInline()
+                },
+                onPasteSqlToWorkbench = { sql -> vm.loadAiSqlToEditor(sql, runImmediately = false) },
+                onRunSqlInWorkbench = { sql -> vm.loadAiSqlToEditor(sql, runImmediately = true) }
             )
-        }
-
-        // Interactive SQL Cards
-        extractedQueries.forEachIndexed { qIdx, sql ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.bgSurface)
-                    .border(1.dp, c.border, RoundedCornerShape(10.dp))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.bgBase)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        if (extractedQueries.size == 1) "SQL Query" else "SQL Query ${qIdx + 1}",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp,
-                        color = c.textHead
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(c.okBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("⚡ Auto-executed", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = c.ok)
-                    }
-                }
-                Text(
-                    text = sql,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = c.textBody,
-                    modifier = Modifier.padding(10.dp)
-                )
-                HorizontalDivider(color = c.borderLight)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    TextButton(onClick = { vm.copyTextToClipboard(sql, "SQL copied!") }) {
-                        Text("📋 Copy", fontSize = 11.sp, color = c.textBody)
-                    }
-                    TextButton(onClick = { vm.loadAiSqlToEditor(sql, runImmediately = false) }) {
-                        Text("↗ Paste", fontSize = 11.sp, color = c.textBody)
-                    }
-                    TextButton(onClick = { vm.loadAiSqlToEditor(sql, runImmediately = true) }) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
-                        Text("Run", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.accent)
-                    }
-                }
-            }
         }
     }
 }

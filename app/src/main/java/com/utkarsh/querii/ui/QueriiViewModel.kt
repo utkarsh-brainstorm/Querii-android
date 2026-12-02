@@ -967,26 +967,49 @@ class QueriiViewModel(application: Application) : AndroidViewModel(application) 
 
         val danger = QueryBuilder.analyzeDestructiveQuery(sql)
         if (danger != null) {
-            pendingSafetyPane = pane
-            _state.update { it.copy(destructiveSafetyInfo = danger, safetyCountdownSeconds = 2) }
-            viewModelScope.launch(Dispatchers.IO) {
-                val cnt = runCatching { db.getTableRowCount(danger.table) }.getOrDefault(-1L)
-                _state.update { s ->
-                    s.destructiveSafetyInfo?.let { info -> s.copy(destructiveSafetyInfo = info.copy(rowCount = cnt)) } ?: s
-                }
-            }
-            safetyTimerJob?.cancel()
-            safetyTimerJob = viewModelScope.launch {
-                delay(1000)
-                _state.update { it.copy(safetyCountdownSeconds = 1) }
-                delay(1000)
-                _state.update { it.copy(safetyCountdownSeconds = 0) }
-            }
+            triggerDestructiveSafety(danger, pane)
             return
         }
 
         viewModelScope.launch {
             runSqlInternal(sql, tab.id, logToHistory = true, switchToResults = switchToResults)
+        }
+    }
+
+    /**
+     * Executes an SQL snippet directly inside the AI Agent screen (populating its bottom output table)
+     * without switching away from MainNavDestination.AI.
+     */
+    fun runAiSqlInline(sql: String) {
+        val clean = sql.trim()
+        if (clean.isEmpty()) return
+        val tab = activeTab()
+        updateTab(tab.id) { it.copy(sql = clean) }
+        val danger = QueryBuilder.analyzeDestructiveQuery(clean)
+        if (danger != null) {
+            triggerDestructiveSafety(danger, "primary")
+            return
+        }
+        viewModelScope.launch {
+            runSqlInternal(clean, tab.id, logToHistory = true, switchToResults = false)
+        }
+    }
+
+    private fun triggerDestructiveSafety(danger: DestructiveActionInfo, pane: String) {
+        pendingSafetyPane = pane
+        _state.update { it.copy(destructiveSafetyInfo = danger, safetyCountdownSeconds = 2) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val cnt = runCatching { db.getTableRowCount(danger.table) }.getOrDefault(-1L)
+            _state.update { s ->
+                s.destructiveSafetyInfo?.let { info -> s.copy(destructiveSafetyInfo = info.copy(rowCount = cnt)) } ?: s
+            }
+        }
+        safetyTimerJob?.cancel()
+        safetyTimerJob = viewModelScope.launch {
+            delay(1000)
+            _state.update { it.copy(safetyCountdownSeconds = 1) }
+            delay(1000)
+            _state.update { it.copy(safetyCountdownSeconds = 0) }
         }
     }
 
@@ -1651,6 +1674,19 @@ class QueriiViewModel(application: Application) : AndroidViewModel(application) 
                             if (idx >= 0) list[idx] = step else list.add(step)
                             curState.copy(aiLiveSteps = list)
                         }
+                    },
+                    onDbResultLive = { liveRes ->
+                        _state.update { curState ->
+                            curState.copy(
+                                tabResults = curState.tabResults + (tab.id to liveRes),
+                                sortColumnByTab = curState.sortColumnByTab - tab.id,
+                                rowSearchTerm = "",
+                                colFilterTerm = ""
+                            )
+                        }
+                        if (liveRes.isMutation) {
+                            refreshSchema(selectTable = liveRes.targetTable, runDefaultQuery = false)
+                        }
                     }
                 )
             }
@@ -1672,10 +1708,26 @@ class QueriiViewModel(application: Application) : AndroidViewModel(application) 
                 // Save AI session to SQLite history
                 saveCurrentTabAiSession(tab.id, finalMsgs, resp.provider, resp.model)
 
-                // Sequentially execute all extracted SQL queries in the live SQL editor
+                // Ensure any extracted non-mutating final SQL queries also execute into the live Output Table
+                // (without double-executing mutations already run via db_execute_sql).
                 val extractedQueries = aiEngine.extractAllSqlFromResponse(resp.text)
-                if (extractedQueries.isNotEmpty()) {
-                    executeAiQueriesSequentially(tab.id, extractedQueries)
+                val nonDupQueries = extractedQueries.filter { q ->
+                    val normQ = q.trim().trimEnd(';')
+                    val normLast = resp.lastDbResult?.executedSql?.trim()?.trimEnd(';') ?: ""
+                    val alreadyRanSame = normQ.equals(normLast, ignoreCase = true)
+                    val isReadOnly = Regex("^\\s*(?:SELECT|WITH|EXPLAIN|PRAGMA)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)
+                    !alreadyRanSame && (isReadOnly || resp.lastDbResult?.isMutation != true)
+                }
+                if (nonDupQueries.isNotEmpty()) {
+                    executeAiQueriesSequentially(tab.id, nonDupQueries)
+                } else if (resp.lastDbResult != null) {
+                    val lastRes = resp.lastDbResult
+                    _state.update { curState ->
+                        curState.copy(
+                            tabResults = curState.tabResults + (tab.id to lastRes),
+                            sortColumnByTab = curState.sortColumnByTab - tab.id
+                        )
+                    }
                 }
             }.onFailure { err ->
                 val errMsg = AiChatMessage(

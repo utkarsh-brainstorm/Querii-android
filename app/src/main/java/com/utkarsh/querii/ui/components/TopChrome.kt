@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -107,7 +108,7 @@ fun QueriiTopBar(
                     .border(1.dp, c.border, RoundedCornerShape(7.dp))
             )
 
-            Column(modifier = Modifier.weight(1f, fill = false)) {
+            Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -117,19 +118,22 @@ fun QueriiTopBar(
                         color = c.navbarText,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .border(1.dp, c.border, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = "v5.0-beta",
                             color = c.navbarTextDim,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -140,39 +144,45 @@ fun QueriiTopBar(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 150.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.weight(1f))
-
-            if (activeTab.activeTable.isNotBlank()) {
-                val badgeText = if (activeTab.selectedTables.size > 1) {
-                    activeTab.selectedTables.joinToString(" ⋈ ")
-                } else {
-                    activeTab.activeTable
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(c.accentBg)
-                        .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                        .clickable { onTapActiveTableBadge() }
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("📋", fontSize = 10.sp)
-                    Text(
-                        text = badgeText,
-                        color = c.accent,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                if (activeTab.activeTable.isNotBlank()) {
+                    val badgeText = if (activeTab.selectedTables.size > 1) {
+                        activeTab.selectedTables.joinToString(" ⋈ ")
+                    } else {
+                        activeTab.activeTable
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.accentBg)
+                            .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            .clickable { onTapActiveTableBadge() }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("📋", fontSize = 10.sp)
+                        Text(
+                            text = badgeText,
+                            color = c.accent,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

@@ -1,5 +1,6 @@
 package com.utkarsh.querii
 
+import com.utkarsh.querii.core.MarkdownParser
 import com.utkarsh.querii.core.PdfExporter
 import com.utkarsh.querii.core.QueryBuilder
 import com.utkarsh.querii.core.SchemaUtils
@@ -183,9 +184,60 @@ class QueriiCoreTest {
             mapOf("student_identification_number" to "1002", "fee_status" to "Pending")
         )
         val specs = PdfExporter.computeDefaultColSpecs(cols, rows, shortenHeaders = true)
-        assertEquals(2, specs.widths.size)
+        assertTrue(specs.widths.size == 2)
         val total = specs.widths.values.sum()
         assertEquals(100f, total, 0.5f)
         assertTrue((specs.headers["student_identification_number"] ?: "").endsWith(".."))
+    }
+
+    @Test
+    fun markdownParserRendersTablesCodeBlocksAndPreservesSnakeCaseIdentifiers() {
+        val md = """
+            Thought: Let's inspect student_roll_no and total_amount
+            ### Analysis Summary
+
+            Found **12 rows** with `student_roll_no` and *exact* match in _notes_.
+
+            - Check `orders_table` and total_amount vs discount_amount
+            1. First **verified** metric
+
+            | dept_name | total_sales |
+            | :--- | ---: |
+            | Engineering | 4200 |
+            | **Design** | 1850 |
+
+            ```sql
+            SELECT dept_name, SUM(amount) AS total_sales FROM sales GROUP BY dept_name;
+            ```
+
+            ```json
+            {"ok": true}
+            ```
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parseBlocks(md)
+        assertTrue(blocks.any { it is MarkdownParser.MdBlock.Heading && it.level == 3 && it.text == "Analysis Summary" })
+        assertTrue(blocks.none { it is MarkdownParser.MdBlock.Paragraph && it.text.contains("Thought:") })
+
+        val table = blocks.filterIsInstance<MarkdownParser.MdBlock.Table>().firstOrNull()
+        assertNotNull(table)
+        assertEquals(listOf("dept_name", "total_sales"), table!!.headers)
+        assertEquals(listOf(MarkdownParser.TableAlign.LEFT, MarkdownParser.TableAlign.RIGHT), table.alignments)
+        assertEquals(2, table.rows.size)
+
+        val codeBlocks = blocks.filterIsInstance<MarkdownParser.MdBlock.CodeBlock>()
+        assertEquals(2, codeBlocks.size)
+        assertTrue(codeBlocks[0].isSql)
+        assertFalse(codeBlocks[1].isSql)
+        assertEquals("json", codeBlocks[1].language)
+
+        // Ensure snake_case underscores in plain text stay Plain rather than Italic
+        val inline = MarkdownParser.parseInline("Match student_roll_no against total_amount and _exact_ text")
+        assertTrue(inline.none { it is MarkdownParser.MdInlineSpan.Italic && it.text.contains("roll") })
+        assertTrue(inline.any { it is MarkdownParser.MdInlineSpan.Italic && it.text == "exact" })
+
+        val plain = MarkdownParser.toPlainText(md)
+        assertTrue(plain.contains("Analysis Summary"))
+        assertTrue(plain.contains("Engineering\t4200"))
     }
 }
